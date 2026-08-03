@@ -1,0 +1,47 @@
+#!/bin/bash
+set -euo pipefail
+
+# Install curl and build tools
+apt-get update
+apt-get install -y curl build-essential git
+
+cd /installed-agent
+git clone https://github.com/zeroclaw-labs/zeroclaw.git zeroclaw-repo
+cd zeroclaw-repo
+{% if version %}
+git checkout {{ version }}
+{% endif %}
+
+# build and install zeroclaw
+{% if prebuilt_binary %}
+./install.sh --install-system-deps --install-rust --skip-build --skip-install
+install -m 0755 /installed-agent/zeroclaw "$HOME/.cargo/bin/zeroclaw"
+{% else %}
+./install.sh --install-system-deps --install-rust
+{% endif %}
+
+# install zeroclaw tools
+cd python
+pip install -e .
+
+# install claw-eval
+cd /installed-agent
+git clone https://github.com/claw-eval/claw-eval.git
+cd claw-eval
+{% if claweval_version %}
+git checkout {{ claweval_version }}
+{% endif %}
+/installed-agent/install_claweval.sh
+
+# apply serper patch
+git apply /installed-agent/serper.patch
+
+
+# ensure /workspace exists (claw-eval convention for task files)
+mkdir -p /workspace
+
+### check installation
+export PATH=/root/.cargo/bin:$PATH
+zeroclaw status
+zeroclaw-tools --help
+claw-eval --help

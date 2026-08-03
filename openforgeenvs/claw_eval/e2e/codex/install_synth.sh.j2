@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+
+# Install curl and build tools
+apt-get update
+apt-get install -y curl build-essential git
+
+
+cd /installed-agent
+codex --help

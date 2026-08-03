@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+# OSWorld is pre-installed at /installed-agent/OSWorld during image build
+# (see server/Dockerfile.ubuntu, build arg OSWORLD_VERSION). This script runs
+# on every pod spawn and just sanity-checks the image is healthy.
+echo "[install.sh] OSWorld version pin: {{ osworld_version }}"
+
+# Wait for the in-pod FastAPI server to come up.
+for _ in $(seq 1 30); do
+    if curl -sSf http://localhost:5000/health > /dev/null; then
+        echo "[install.sh] OSWorld FastAPI server is up"
+        break
+    fi
+    sleep 1
+done
+
+# Verify the pre-installed OSWorld clone is where we expect.
+if [ ! -d /installed-agent/OSWorld ]; then
+    echo "[install.sh] ERROR: /installed-agent/OSWorld missing — rebuild the image with OSWorld baked in."
+    exit 1
+fi
+
+echo "[install.sh] install complete"

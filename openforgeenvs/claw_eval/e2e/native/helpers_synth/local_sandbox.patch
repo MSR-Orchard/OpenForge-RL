@@ -1,0 +1,104 @@
+diff --git a/src/claw_eval/cli.py b/src/claw_eval/cli.py
+index 2afc882..f77c217 100644
+--- a/src/claw_eval/cli.py
++++ b/src/claw_eval/cli.py
+@@ -104,6 +104,61 @@ def _grade_with_optional_params(
+     return scores
+ 
+ 
++def _collect_env_snapshot_local(task) -> dict:
++    """Collect env snapshot by running commands locally (no sandbox HTTP)."""
++    import glob as _glob
++    import subprocess as _sp
++
++    snapshot: dict = {}
++    for pattern in getattr(task, "env_snapshot_files", []):
++        try:
++            if "*" in pattern or "?" in pattern:
++                for fpath in _glob.glob(pattern):
++                    try:
++                        snapshot[f"file:{fpath}"] = {"content": Path(fpath).read_text(errors="replace")}
++                    except Exception as exc:
++                        snapshot[f"file:{fpath}"] = {"error": str(exc)}
++            else:
++                snapshot[f"file:{pattern}"] = {"content": Path(pattern).read_text(errors="replace")}
++        except Exception as exc:
++            snapshot[f"file:{pattern}"] = {"error": str(exc)}
++    for cmd in getattr(task, "env_snapshot_commands", []):
++        try:
++            proc = _sp.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
++            snapshot[f"cmd:{cmd}"] = {
++                "exit_code": proc.returncode,
++                "stdout": proc.stdout,
++                "stderr": proc.stderr,
++            }
++        except Exception as exc:
++            snapshot[f"cmd:{cmd}"] = {"error": str(exc)}
++    return snapshot
++
++
++def _copy_files_to_workspace(file_list: list, task_dir) -> int:
++    """Copy files from task_dir to /workspace/."""
++    import shutil as _shutil
++
++    copied = 0
++    workspace = Path("/workspace")
++    root = Path(task_dir)
++    for rel_path in file_list:
++        src = root / rel_path
++        if not src.exists():
++            continue
++        dst = workspace / rel_path
++        if dst.exists():
++            copied += 1
++            continue
++        dst.parent.mkdir(parents=True, exist_ok=True)
++        if src.is_dir():
++            _shutil.copytree(src, dst, dirs_exist_ok=True)
++        else:
++            _shutil.copy2(src, dst)
++        copied += 1
++    return copied
++
++
+ def _collect_env_snapshot(sandbox_url: str, task) -> dict:
+     """Collect environment data from the container after the agent loop finishes.
+ 
+@@ -350,6 +405,14 @@ def cmd_run(args: argparse.Namespace) -> None:
+             if i > 0:
+                 svc.reset_all()
+ 
++            # Copy sandbox_files to /workspace/ when running in local sandbox mode
++            _local_sandbox = os.environ.get("CLAW_EVAL_LOCAL_SANDBOX", "") == "1"
++            if _local_sandbox:
++                _sf = list(task.sandbox_files) if task.sandbox_files else list(getattr(task.environment, "fixtures", []))
++                if _sf:
++                    n = _copy_files_to_workspace(_sf, task_yaml.parent)
++                    print(f"[local-sandbox] copied {n}/{len(_sf)} sandbox_files to /workspace/")
++
+             trace_path = run_task(
+                 task, provider,
+                 trace_dir=trace_dir,
+@@ -361,12 +424,22 @@ def cmd_run(args: argparse.Namespace) -> None:
+             trace_paths_local.append(trace_path)
+             print(f"Trace: {trace_path}")
+ 
++            # After agent loop: copy grader files + collect env_snapshot
++            env_snapshot = None
++            if _local_sandbox:
++                _gf = list(task.sandbox_grader_files) if getattr(task, "sandbox_grader_files", None) else []
++                if _gf:
++                    n = _copy_files_to_workspace(_gf, task_yaml.parent)
++                    print(f"[local-sandbox] copied {n}/{len(_gf)} grader_files to /workspace/")
++                env_snapshot = _collect_env_snapshot_local(task)
++
+             # Grade
+             start, messages, dispatches, media_events, end, audit_data = load_trace(trace_path)
+             grader = get_grader(task.task_id, tasks_dir=tasks_dir, task_dir=task_yaml.parent)
+             scores = _grade_with_optional_params(
+                 grader, messages, dispatches, task,
+                 audit_data=audit_data, judge=judge, media_events=media_events,
++                env_snapshot=env_snapshot,
+             )
+             task_score = compute_task_score(scores)
+             passed = is_pass(task_score)

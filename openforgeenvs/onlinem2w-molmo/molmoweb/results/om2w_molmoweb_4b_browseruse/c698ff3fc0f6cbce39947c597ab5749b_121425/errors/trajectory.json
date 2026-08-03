@@ -1,0 +1,21 @@
+{
+  "1": {
+    "screenshot": "screenshot_001.png",
+    "user_message": "user_message_001.txt",
+    "other_obs": null,
+    "action": {
+      "action_str": null,
+      "action_description": null,
+      "action_output": {
+        "thought": null,
+        "action": null,
+        "action_name": null
+      }
+    },
+    "error": {
+      "ACTION_PREDICTION_ERROR": "Trying again because: Predictor error: No module named 'molmo_utils'"
+    },
+    "action_timestamp": null,
+    "raw_output": null
+  }
+}

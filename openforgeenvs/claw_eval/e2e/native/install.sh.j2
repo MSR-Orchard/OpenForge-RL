@@ -1,0 +1,34 @@
+#!/bin/bash
+set -euo pipefail
+
+# Install curl and build tools
+apt-get update
+apt-get install -y curl build-essential git expect tar
+
+# install uv
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="/root/.local/bin:$PATH"
+
+# install claw-eval
+cd /installed-agent
+git clone https://github.com/claw-eval/claw-eval.git
+cd claw-eval
+{% if version %}
+git checkout {{ version }}
+{% endif %}
+
+# build and install zeroclaw
+uv venv
+. .venv/bin/activate
+/installed-agent/install_claweval.sh
+
+# apply local sandbox patch (enables sandbox tools + env_snapshot in local mode)
+git apply /installed-agent/local_sandbox.patch
+# apply serper patch
+git apply /installed-agent/serper.patch
+
+# ensure /workspace exists (claw-eval convention for task files)
+mkdir -p /workspace
+
+### check installation
+claw-eval --help

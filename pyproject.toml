@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openforgerl"
+version = "0.1.0"
+description = "Azure AKS-based sandbox orchestration service"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "pydantic>=2.5.0",
+    "pydantic-settings>=2.1.0",
+    "kubernetes>=28.1.0",
+    "requests>=2.31.0",
+    "httpx>=0.25.0",
+    "aiohttp>=3.9.0",
+    "redis>=5.0.0",
+    "numpy==1.26.4",
+    "wandb>=0.25.0",
+    "Pillow>=12.1.1",
+    "openai>=2.23.0",
+    "codetiming>=1.4.0",
+    "backoff>=2.2.0",
+    "jinja2>=3.1.0",
+    "litellm>=1.63.8",
+    "datasets",
+    "transformers",
+    "tqdm",
+    "typer",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+    "httpx>=0.25.0",
+    "black>=23.11.0",
+    "ruff>=0.1.6",
+]
+
+[tool.setuptools.packages.find]
+include = ["openforgerl*", "openforgeenvs*"]
+
+[tool.black]
+line-length = 88
+target-version = ['py311']
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+select = ["E", "F", "I", "N", "W", "UP"]
+ignore = ["E501"]

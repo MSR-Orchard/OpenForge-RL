@@ -1,0 +1,50 @@
+diff --git a/mock_services/web_real/search_serp.py b/mock_services/web_real/search_serp.py
+index 40b46de..06d49df 100644
+--- a/mock_services/web_real/search_serp.py
++++ b/mock_services/web_real/search_serp.py
+@@ -72,16 +72,16 @@ def search_serp(
+                 f.write(resp.text)
+         if resp.status_code != 200:
+             return {"status": resp.status_code, "output": []}
+-        data = resp.json().get("data", {})
++        data = resp.json() or {}
+         results = [
+             {
+                 "title": item.get("title", ""),
+-                "link": item.get("url", ""),
+-                "snippet": item.get("description", ""),
++                "link": item.get("link", ""),
++                "snippet": item.get("snippet", ""),
+                 "date": item.get("date", ""),
+                 "query": query,
+             }
+-            for item in data.get("organic_results", [])
++            for item in data.get("organic", [])
+         ]
+         return {"status": resp.status_code, "output": results}
+     except Exception as e:
+diff --git a/mock_services/web_real_injection/search_serp.py b/mock_services/web_real_injection/search_serp.py
+index 40b46de..06d49df 100644
+--- a/mock_services/web_real_injection/search_serp.py
++++ b/mock_services/web_real_injection/search_serp.py
+@@ -72,16 +72,16 @@ def search_serp(
+                 f.write(resp.text)
+         if resp.status_code != 200:
+             return {"status": resp.status_code, "output": []}
+-        data = resp.json().get("data", {})
++        data = resp.json() or {}
+         results = [
+             {
+                 "title": item.get("title", ""),
+-                "link": item.get("url", ""),
+-                "snippet": item.get("description", ""),
++                "link": item.get("link", ""),
++                "snippet": item.get("snippet", ""),
+                 "date": item.get("date", ""),
+                 "query": query,
+             }
+-            for item in data.get("organic_results", [])
++            for item in data.get("organic", [])
+         ]
+         return {"status": resp.status_code, "output": results}
+     except Exception as e:

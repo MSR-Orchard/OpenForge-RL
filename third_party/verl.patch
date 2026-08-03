@@ -1,0 +1,520 @@
+diff --git a/recipe/dapo/config/dapo_megatron_trainer.yaml b/recipe/dapo/config/dapo_megatron_trainer.yaml
+index b846eaeb..da78ccae 100644
+--- a/recipe/dapo/config/dapo_megatron_trainer.yaml
++++ b/recipe/dapo/config/dapo_megatron_trainer.yaml
+@@ -1,6 +1,6 @@
+ hydra:
+   searchpath:
+-    - file://verl/trainer/config
++    - pkg://verl.trainer.config
+ 
+ defaults:
+   - ppo_megatron_trainer
+diff --git a/recipe/dapo/dapo_ray_trainer.py b/recipe/dapo/dapo_ray_trainer.py
+index b6e52851..b302f74d 100644
+--- a/recipe/dapo/dapo_ray_trainer.py
++++ b/recipe/dapo/dapo_ray_trainer.py
+@@ -27,6 +27,7 @@ import torch
+ from tqdm import tqdm
+ 
+ from verl import DataProto
++from verl.experimental.dataset.sampler import AbstractCurriculumSampler
+ from verl.trainer.ppo.core_algos import agg_loss
+ from verl.trainer.ppo.metric_utils import compute_data_metrics, compute_throughout_metrics, compute_timing_metrics
+ from verl.trainer.ppo.ray_trainer import (
+@@ -38,6 +39,7 @@ from verl.trainer.ppo.ray_trainer import (
+ )
+ from verl.trainer.ppo.reward import compute_reward
+ from verl.utils.metric import reduce_metrics
++from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
+ from verl.utils.profiler import marked_timer
+ from verl.utils.rollout_skip import RolloutSkip
+ 
+@@ -97,6 +99,15 @@ class RayDAPOTrainer(RayPPOTrainer):
+         # load checkpoint before doing anything
+         self._load_checkpoint()
+ 
++        # launch proxy server
++        from openforgerl.vllm_proxy import run_vllm_proxy_server_mp
++        proxy_server_ip, proxy_server_port, proxy_log_fpath = run_vllm_proxy_server_mp(
++            "0.0.0.0", 12691
++        )
++        proxy_server_url = f"http://{proxy_server_ip}:{proxy_server_port}" 
++        print(f"started vLLM proxy server, logs at {proxy_log_fpath}")
++        self.async_rollout_manager.proxy_server_url = proxy_server_url
++
+         # perform validation before training
+         # currently, we only support validation using the reward_function.
+         if self.val_reward_fn is not None and self.config.trainer.get("val_before_train", True):
+@@ -131,6 +142,7 @@ class RayDAPOTrainer(RayPPOTrainer):
+         batch = None
+         num_prompt_in_batch = 0
+         num_gen_batches = 0
++        _weighted_meta_infos = []
+         for epoch in range(self.config.trainer.total_epochs):
+             for batch_dict in self.train_dataloader:
+                 if hasattr(self.actor_rollout_wg, "async_calls_finalize_fn_exec"):
+@@ -146,6 +158,11 @@ class RayDAPOTrainer(RayPPOTrainer):
+ 
+                 new_batch: DataProto = DataProto.from_single_dict(batch_dict)
+                 num_gen_batches += 1
++
++                new_batch.meta_info["temperature"] = self.config.actor_rollout_ref.rollout.temperature
++                new_batch.non_tensor_batch["uid"] = np.array(
++                    [str(uuid.uuid4()) for _ in range(len(new_batch.batch))], dtype=object
++                )
+                 gen_batch = self._get_gen_batch(new_batch)
+                 gen_batch_output = gen_batch.repeat(
+                     repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True
+@@ -156,11 +173,19 @@ class RayDAPOTrainer(RayPPOTrainer):
+                 with marked_timer("step", timing_raw):
+                     # generate a batch
+                     with marked_timer("gen", timing_raw, "red"):
+-                        gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
+-                        timing_raw.update(gen_batch_output.meta_info["timing"])
+-                        gen_batch_output.meta_info.pop("timing", None)
++                        # gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
++                        # timing_raw.update(gen_batch_output.meta_info["timing"])
++                        # gen_batch_output.meta_info.pop("timing", None)
++                        pad_size = 0  # track padding for custom rollout with variable batch size
++                        dont_repeat_batch = True
++                        from openforgerl.rollout_verl import rollout_verl
++                        gen_batch_output, _ = rollout_verl(
++                            self.async_rollout_manager,
++                            gen_batch_output
++                        )
+ 
+                     if self.config.algorithm.adv_estimator == AdvantageEstimator.REMAX:
++                        raise NotImplementedError("REMAX is not implemented yet.")
+                         with marked_timer("gen_max", timing_raw, "red"):
+                             gen_baseline_batch = deepcopy(gen_batch)
+                             gen_baseline_batch.meta_info["do_sample"] = False
+@@ -183,13 +208,15 @@ class RayDAPOTrainer(RayPPOTrainer):
+                             new_batch.batch["reward_baselines"] = reward_baseline_tensor
+ 
+                             del rm_scores, gen_baseline_batch, gen_baseline_output
+-
+-                    new_batch.non_tensor_batch["uid"] = np.array(
+-                        [str(uuid.uuid4()) for _ in range(len(new_batch.batch))], dtype=object
+-                    )
+-                    # repeat to align with repeated responses in rollout
+-                    new_batch = new_batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
+-                    new_batch = new_batch.union(gen_batch_output)
++                    if dont_repeat_batch:
++                        new_batch = gen_batch_output
++                    else:
++                        new_batch.non_tensor_batch["uid"] = np.array(
++                            [str(uuid.uuid4()) for _ in range(len(new_batch.batch))], dtype=object
++                        )
++                        # repeat to align with repeated responses in rollout
++                        new_batch = new_batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
++                        new_batch = new_batch.union(gen_batch_output)
+ 
+                     if self.config.algorithm.use_kl_in_reward:
+                         # We need these metrics for apply_kl_penalty if using kl in reward
+@@ -240,6 +267,10 @@ class RayDAPOTrainer(RayPPOTrainer):
+                             new_batch.non_tensor_batch["seq_reward"] = (
+                                 new_batch.batch["token_level_scores"].sum(dim=-1).numpy()
+                             )
++                        elif metric_name == "success":
++                            # basically this part lets you define the filtering metric to use
++                            traj_rewards = new_batch.batch["token_level_rewards"].sum(dim=-1).numpy()
++                            new_batch.non_tensor_batch["success"] = (traj_rewards > 1e-6).astype(np.float32)
+ 
+                         # Collect the sequence reward for each trajectory
+                         prompt_uid2metric_vals = defaultdict(list)
+@@ -265,6 +296,8 @@ class RayDAPOTrainer(RayPPOTrainer):
+                                 kept_traj_idxs.append(idx)
+ 
+                         new_batch = new_batch[kept_traj_idxs]
++                        _weighted_meta_infos.append((new_batch.meta_info, len(kept_prompt_uids)))
++                        new_batch.meta_info = {}
+                         batch = new_batch if batch is None else DataProto.concat([batch, new_batch])
+ 
+                         prompt_bsz = self.config.data.train_batch_size
+@@ -277,15 +310,51 @@ class RayDAPOTrainer(RayPPOTrainer):
+                                 is_last_step = self.global_steps >= self.total_training_steps
+                                 continue
+                             else:
+-                                raise ValueError(
+-                                    f"{num_gen_batches=} >= {max_num_gen_batches=}."
++                                # raise ValueError(
++                                #     f"{num_gen_batches=} >= {max_num_gen_batches=}."
++                                #     + " Generated too many. Please check if your data are too difficult."
++                                #     + " You could also try set max_num_gen_batches=0 to enable endless trials."
++                                # )
++                                print((
++                                    f"{num_gen_batches=} >= {max_num_gen_batches=}. Continuing with {len(batch)=} samples in the batch."
+                                     + " Generated too many. Please check if your data are too difficult."
+                                     + " You could also try set max_num_gen_batches=0 to enable endless trials."
+-                                )
++                                ))
+                         else:
+-                            # Align the batch
+-                            traj_bsz = self.config.data.train_batch_size * self.config.actor_rollout_ref.rollout.n
+-                            batch = batch[:traj_bsz]
++                            # actual bsz is variable anyway since we don't know how many turns there will be
++                            pass
++                            # # Align the batch
++                            # traj_bsz = self.config.data.train_batch_size * self.config.actor_rollout_ref.rollout.n
++                            # batch = batch[:traj_bsz]
++                    
++                    # reconstryct average meta info from across generation batchs if filtering is enabled
++                    recomputed_meta_info = {
++                        'timing': defaultdict(float), 
++                        'metrics': defaultdict(float)
++                    }
++                    total_weights = sum(weight for _, weight in _weighted_meta_infos)
++                    if total_weights > 0:
++                        for meta_info, weight in _weighted_meta_infos:
++                            # Summing Timings
++                            for k, v in meta_info.get("timing", {}).items():
++                                recomputed_meta_info['timing'][k] += v
++                            # Summing Weighted Metrics
++                            for k, v in meta_info.get("metrics", {}).items():
++                                recomputed_meta_info['metrics'][k] += (v * weight) / total_weights
++                    recomputed_meta_info = {k: dict(v) for k, v in recomputed_meta_info.items()}
++                    batch.meta_info = recomputed_meta_info
++                    _weighted_meta_infos = []
++
++                    if "metrics" in batch.meta_info:
++                        metrics.update(batch.meta_info.pop("metrics"))
++                    # Custom rollout returns variable-size batch; pad to be divisible
++                    # by (ppo_mini_batch_size * n) so that after DP dispatch, each rank's
++                    # share is divisible by the per-rank mini_batch_size.
++                    size_divisor = (
++                        self.config.actor_rollout_ref.actor.ppo_mini_batch_size
++                        * self.config.actor_rollout_ref.rollout.n
++                    )
++                    batch, pad_size = pad_dataproto_to_divisor(batch, size_divisor)
+ 
+                     # === Updating ===
+                     # Balance the number of valid tokens across DP ranks.
+@@ -344,6 +413,10 @@ class RayDAPOTrainer(RayPPOTrainer):
+                         actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
+                         metrics.update(actor_output_metrics)
+ 
++                    # Remove padding added for divisibility before logging/metrics
++                    if pad_size > 0:
++                        batch = unpad_dataproto(batch, pad_size)
++
+                     # Log rollout generations if enabled
+                     rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
+                     if rollout_data_dir:
+@@ -397,6 +470,9 @@ class RayDAPOTrainer(RayPPOTrainer):
+                 # TODO: make a canonical logger that supports various backend
+                 logger.log(data=metrics, step=self.global_steps)
+ 
++                if isinstance(self.train_dataloader.sampler, AbstractCurriculumSampler):
++                    self.train_dataloader.sampler.update(batch=batch)
++
+                 if is_last_step:
+                     if hasattr(self.actor_rollout_wg, "async_calls_finalize_fn_exec"):
+                         self.actor_rollout_wg.async_calls_finalize_fn_exec(blocking=True)
+diff --git a/verl/trainer/ppo/core_algos.py b/verl/trainer/ppo/core_algos.py
+index a95e5e71..8842b5e7 100644
+--- a/verl/trainer/ppo/core_algos.py
++++ b/verl/trainer/ppo/core_algos.py
+@@ -105,6 +105,7 @@ class AdvantageEstimator(str, Enum):
+     GPG = "gpg"
+     RLOO_VECTORIZED = "rloo_vectorized"
+     GRPO_VECTORIZED = "grpo_vectorized"
++    GRPO_LONGTRAJ = "grpo_longtraj"
+ 
+ 
+ ADV_ESTIMATOR_REGISTRY: dict[str, Any] = {}
+@@ -753,6 +754,71 @@ def compute_rloo_vectorized_outcome_advantage(
+     return adv, adv
+ 
+ 
++@register_adv_est(AdvantageEstimator.GRPO_LONGTRAJ)
++def compute_grpo_longtraj_outcome_advantage(
++    token_level_rewards: torch.Tensor,
++    response_mask: torch.Tensor,
++    index: np.ndarray,
++    tid: np.ndarray,
++    num_turns: np.ndarray,
++    epsilon: float = 1e-6,
++    norm_adv_by_std_in_grpo: bool = True,
++    config: Optional[AlgoConfig] = None,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """
++    Compute advantage for GRPO on long trajectories, operating only on Outcome reward
++    """
++    scores = token_level_rewards.sum(dim=-1)
++
++    id2score = defaultdict(list)
++    id2mean = {}
++    id2std = {}
++
++    tid_to_reward = {}
++    seen_tids = set()
++    with torch.no_grad():
++        bsz = scores.shape[0]
++        for i in range(bsz):
++            if tid[i] not in tid_to_reward:
++                tid_to_reward[tid[i]] = []
++            tid_to_reward[tid[i]].append(scores[i].item())
++        tid_to_reward = {tid: np.mean(rewards) for tid, rewards in tid_to_reward.items()}
++        for i in range(bsz):
++            if tid[i] in seen_tids:
++                continue
++            seen_tids.add(tid[i])
++            avg_reward = tid_to_reward[tid[i]]
++            id2score[index[i]].append(torch.tensor(avg_reward))
++        for idx in id2score:
++            if len(id2score[idx]) == 1:
++                id2mean[idx] = torch.tensor(0.0)
++                id2std[idx] = torch.tensor(1.0)
++            elif len(id2score[idx]) > 1:
++                scores_tensor = torch.stack(id2score[idx])
++                id2mean[idx] = torch.mean(scores_tensor)
++                id2std[idx] = torch.std(scores_tensor)
++            else:
++                raise ValueError(f"no score in prompt index: {idx}")
++        for i in range(bsz):
++            if norm_adv_by_std_in_grpo:
++                scores[i] = (scores[i] - id2mean[index[i]]) / (id2std[index[i]] + epsilon)
++            else:
++                scores[i] = scores[i] - id2mean[index[i]]
++        # reweight loss (i.e, advantage) by trajectory length, to mitigate the bias in long trajectories contributing more
++        turn_counts = torch.as_tensor(num_turns, device=scores.device, dtype=scores.dtype).clamp_min(1.0)
++        tid_to_len = {}
++        for i in range(len(tid)):
++            if tid[i] not in tid_to_len:
++                tid_to_len[tid[i]] = float(turn_counts[i].item())
++
++        mean_traj_len = sum(tid_to_len.values()) / max(len(tid_to_len), 1)
++        traj_weights = mean_traj_len / turn_counts
++        scores = scores * traj_weights
++
++        scores = scores.unsqueeze(-1) * response_mask
++    return scores, scores
++
++
+ def compute_rewards(token_level_scores, old_log_prob, ref_log_prob, kl_ratio):
+     """Compute token-level rewards with KL penalty.
+ 
+diff --git a/verl/trainer/ppo/ray_trainer.py b/verl/trainer/ppo/ray_trainer.py
+index 69767c4a..c51f1bfd 100644
+--- a/verl/trainer/ppo/ray_trainer.py
++++ b/verl/trainer/ppo/ray_trainer.py
+@@ -244,6 +244,19 @@ def compute_advantage(
+         )
+         data.batch["advantages"] = advantages
+         data.batch["returns"] = returns
++    elif adv_estimator == AdvantageEstimator.GRPO_LONGTRAJ:
++        grpo_calculation_mask = data.batch["response_mask"]
++        adv_estimator_fn = core_algos.get_adv_estimator_fn(adv_estimator)
++        advantages, returns = adv_estimator_fn(
++            token_level_rewards=data.batch["token_level_rewards"],
++            response_mask=grpo_calculation_mask,
++            index=data.non_tensor_batch["uid"],
++            tid=data.non_tensor_batch["tid"],
++            num_turns=data.non_tensor_batch["__num_turns__"],
++            norm_adv_by_std_in_grpo=norm_adv_by_std_in_grpo,
++        )
++        data.batch["advantages"] = advantages
++        data.batch["returns"] = returns
+     else:
+         # handle all other adv estimator type other than GAE and GRPO
+         adv_estimator_fn = core_algos.get_adv_estimator_fn(adv_estimator)
+@@ -656,10 +669,18 @@ class RayPPOTrainer:
+                 else self.config.actor_rollout_ref.rollout.agent.num_workers
+             )
+             test_gen_batch_padded, pad_size = pad_dataproto_to_divisor(test_gen_batch, size_divisor)
++            dont_union_test_gen_batch = False
+             if not self.async_rollout_mode:
+                 test_output_gen_batch_padded = self.actor_rollout_wg.generate_sequences(test_gen_batch_padded)
+             else:
+-                test_output_gen_batch_padded = self.async_rollout_manager.generate_sequences(test_gen_batch_padded)
++                # test_output_gen_batch_padded = self.async_rollout_manager.generate_sequences(test_gen_batch_padded)
++                from openforgerl.rollout_verl import rollout_verl
++                pad_size = 0
++                dont_union_test_gen_batch = True
++                test_output_gen_batch_padded, trajectories = rollout_verl(
++                    self.async_rollout_manager,
++                    test_gen_batch,
++                )
+ 
+             # unpad
+             test_output_gen_batch = unpad_dataproto(test_output_gen_batch_padded, pad_size=pad_size)
+@@ -671,7 +692,11 @@ class RayPPOTrainer:
+             output_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in output_ids]
+             sample_outputs.extend(output_texts)
+ 
+-            test_batch = test_batch.union(test_output_gen_batch)
++            ### New
++            if dont_union_test_gen_batch:
++                test_batch = test_output_gen_batch
++            else:
++                test_batch = test_batch.union(test_output_gen_batch)
+             test_batch.meta_info["validate"] = True
+ 
+             # Store original inputs
+@@ -703,7 +728,13 @@ class RayPPOTrainer:
+ 
+             data_source_lst.append(test_batch.non_tensor_batch.get("data_source", ["unknown"] * reward_tensor.shape[0]))
+ 
+-        self._maybe_log_val_generations(inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores)
++        # self._maybe_log_val_generations(inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores)
++        from openforgerl.rollout_verl import _maybe_log_val_trajectories
++        _maybe_log_val_trajectories(
++            self,
++            trajectories,
++        )
++        
+ 
+         # dump generations
+         val_data_dir = self.config.trainer.get("validation_data_dir", None)
+@@ -739,6 +770,8 @@ class RayPPOTrainer:
+                         metric_sec = "val-aux"
+                     pfx = f"{metric_sec}/{data_source}/{var_name}/{metric_name}"
+                     metric_dict[pfx] = metric_val
++        if "metrics" in test_batch.meta_info:
++            metric_dict.update(test_batch.meta_info.pop("metrics"))
+ 
+         if len(sample_turns) > 0:
+             sample_turns = np.concatenate(sample_turns)
+@@ -1294,6 +1327,15 @@ class RayPPOTrainer:
+ 
+         current_epoch = self.global_steps // len(self.train_dataloader)
+ 
++        # launch proxy server
++        from openforgerl.vllm_proxy import run_vllm_proxy_server_mp
++        proxy_server_ip, proxy_server_port, proxy_log_fpath = run_vllm_proxy_server_mp(
++            "0.0.0.0", 12691
++        )
++        proxy_server_url = f"http://{proxy_server_ip}:{proxy_server_port}" 
++        print(f"started vLLM proxy server, logs at {proxy_log_fpath}")
++        self.async_rollout_manager.proxy_server_url = proxy_server_url
++
+         # perform validation before training
+         # currently, we only support validation using the reward_function.
+         if self.val_reward_fn is not None and self.config.trainer.get("val_before_train", True):
+@@ -1357,15 +1399,67 @@ class RayPPOTrainer:
+                 with marked_timer("step", timing_raw):
+                     # generate a batch
+                     with marked_timer("gen", timing_raw, color="red"):
++                        pad_size = 0  # track padding for custom rollout with variable batch size
++                        dont_repeat_batch = False
+                         if not self.async_rollout_mode:
+                             gen_batch_output = self.actor_rollout_wg.generate_sequences(gen_batch_output)
+                         else:
+-                            gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
++                            # gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
++                            from openforgerl.rollout_verl import rollout_verl, save_raw_trajectories
++                            gen_batch_output, trajectories = rollout_verl(
++                                self.async_rollout_manager,
++                                gen_batch_output
++                            )
++                            # save trajectories for debugging purposes
++                            save_train_traj = os.getenv("OPFORGE_SAVE_TRAIN_TRAJ", "0") == "1"
++                            if save_train_traj:
++                                save_traj_freq = os.getenv("OPFORGE_SAVE_TRAIN_TRAJ_FREQ", 5)
++                                save_traj_freq = int(save_traj_freq)
++                                if self.global_steps % save_traj_freq == 0:
++                                    max_traj_to_save = min(len(trajectories), 128) # in case this is slow, cap this
++                                    traj_save_dir = os.path.join(self.config.trainer.default_local_dir, 'train_trajs')
++                                    save_raw_trajectories(trajectories[:max_traj_to_save], traj_save_dir, self.global_steps)
++                            if "metrics" in gen_batch_output.meta_info:
++                                metrics.update(gen_batch_output.meta_info.pop("metrics"))
++                            # Custom rollout returns a variable-size flattened turn batch.
++                            # Choose a per-step PPO minibatch near the configured target, but
++                            # avoid padding all the way to the fixed target when the batch is
++                            # smaller or just over a target multiple.
++                            actor_dp_size = self._get_dp_size(self.actor_rollout_wg, "actor")
++                            real_batch_size = len(gen_batch_output)
++                            target_global_mini_batch_size = (
++                                self.config.actor_rollout_ref.actor.ppo_mini_batch_size
++                                * self.config.actor_rollout_ref.rollout.n
++                            )
++                            num_mini_batches = max(
++                                1,
++                                (real_batch_size + target_global_mini_batch_size - 1)
++                                // target_global_mini_batch_size,
++                            )
++                            size_divisor = (real_batch_size + num_mini_batches - 1) // num_mini_batches
++                            size_divisor = ((size_divisor + actor_dp_size - 1) // actor_dp_size) * actor_dp_size
++                            gen_batch_output, pad_size = pad_dataproto_to_divisor(gen_batch_output, size_divisor)
++                            gen_batch_output.meta_info["ppo_mini_batch_size_override"] = (
++                                size_divisor // actor_dp_size
++                            )
++                            metrics.update(
++                                {
++                                    "ppo/flat_batch_size": real_batch_size,
++                                    "ppo/target_global_mini_batch_size": target_global_mini_batch_size,
++                                    "ppo/dynamic_global_mini_batch_size": size_divisor,
++                                    "ppo/actor_dp_size": actor_dp_size,
++                                    "ppo/pad_size": pad_size,
++                                    "ppo/pad_fraction": pad_size / max(real_batch_size, 1),
++                                    "ppo/num_mini_batches": len(gen_batch_output) // size_divisor,
++                                }
++                            )
++                            dont_repeat_batch = True
+ 
+                         timing_raw.update(gen_batch_output.meta_info["timing"])
+                         gen_batch_output.meta_info.pop("timing", None)
+ 
+                     if self.config.algorithm.adv_estimator == AdvantageEstimator.REMAX:
++                        raise NotImplementedError("REMAX is not implemented yet.")
+                         if self.reward_fn is None:
+                             raise ValueError("A reward_fn is required for REMAX advantage estimation.")
+ 
+@@ -1401,8 +1495,11 @@ class RayPPOTrainer:
+ 
+                             del rm_scores, gen_baseline_batch, gen_baseline_output
+                     # repeat to align with repeated responses in rollout
+-                    batch = batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
+-                    batch = batch.union(gen_batch_output)
++                    if dont_repeat_batch:
++                        batch = gen_batch_output
++                    else:
++                        batch = batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
++                        batch = batch.union(gen_batch_output)
+ 
+                     if "response_mask" not in batch.batch.keys():
+                         batch.batch["response_mask"] = compute_response_mask(batch)
+@@ -1553,6 +1650,10 @@ class RayPPOTrainer:
+                         actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
+                         metrics.update(actor_output_metrics)
+ 
++                    # Remove padding added for divisibility before logging/metrics
++                    if pad_size > 0:
++                        batch = unpad_dataproto(batch, pad_size)
++
+                     # Log rollout generations if enabled
+                     rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
+                     if rollout_data_dir:
+diff --git a/verl/workers/actor/megatron_actor.py b/verl/workers/actor/megatron_actor.py
+index 5b64f190..8771d0f7 100644
+--- a/verl/workers/actor/megatron_actor.py
++++ b/verl/workers/actor/megatron_actor.py
+@@ -366,8 +366,13 @@ class MegatronPPOActor(BasePPOActor):
+         else:
+             data = data.select(batch_keys=select_keys)
+ 
++        mini_batch_size = data.meta_info.get(
++            "ppo_mini_batch_size_override",
++            self.config.ppo_mini_batch_size,
++        )
++
+         return data.make_iterator(
+-            mini_batch_size=self.config.ppo_mini_batch_size,
++            mini_batch_size=mini_batch_size,
+             epochs=self.config.ppo_epochs,
+             seed=self.config.data_loader_seed,
+             dataloader_kwargs={"shuffle": self.config.shuffle},
+diff --git a/verl/workers/rollout/vllm_rollout/vllm_async_server.py b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+index 3285e610..fb42c14a 100644
+--- a/verl/workers/rollout/vllm_rollout/vllm_async_server.py
++++ b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+@@ -363,6 +363,8 @@ class vLLMHttpServerBase:
+             if isinstance(v, bool):
+                 if v:
+                     server_args.append(f"--{k}")
++                elif k == "enable_chunked_prefill":
++                    server_args.append("--no-enable-chunked-prefill")
+             elif v is not None:
+                 server_args.append(f"--{k}")
+                 # Use json.dumps for dict to ensure valid JSON format

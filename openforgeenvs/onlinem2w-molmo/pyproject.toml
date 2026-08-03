@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "onlinem2w_molmo_env"
+version = "0.1.0"
+description = "Online-Mind2Web env on molmoweb harness for Qwen3-VL"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "pydantic>=2.5.0",
+    "pydantic-settings>=2.1.0",
+    "requests>=2.31.0",
+    "aiohttp>=3.9.0",
+    # Browserbase cloud-browser SDK — used by BrowserbaseEnv when
+    # browser_backend == "browserbase". Pinned to match molmoweb/pyproject.toml.
+    "browserbase==1.4.0",
+    # browser-use Cloud SDK — used by BrowseruseEnv when browser_backend ==
+    # "browseruse" (imported lazily in _launch, so it's only required for that
+    # backend; the direct browseruse_cdp_url path doesn't need it).
+    "browser-use-sdk>=0.1.0",
+    "playwright==1.44",
+    # Anti-bot fingerprint patches (navigator.webdriver, chrome.runtime, WebGL,
+    # permissions.query, etc). Applied per-context in SimpleEnv._launch via
+    # Stealth().apply_stealth_sync(context). Cookbook-grade stealth alone isn't
+    # enough on its own — we also need a residential proxy + automation flag
+    # disabled in chromium launch args — but it's the per-page bit that closes
+    # most of the easy fingerprint gaps.
+    "playwright-stealth>=2.0.0",
+    "Pillow>=10.0.0",
+    "openai>=2.0.0",
+    "backoff>=2.2.0",
+    "tenacity>=8.0.0",
+    "jinja2>=3.1.0",
+    "numpy==1.26.4",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+]
+
+[tool.setuptools.packages.find]
+# Pick up top-level modules (env.py, env_server.py, projection.py, prompts.py,
+# prepare_dataset.py) but skip the bundled molmoweb subdir — we expose that via
+# PYTHONPATH=/app/env/molmoweb in the Dockerfile so its bare imports resolve.
+include = ["*"]
+exclude = ["molmoweb*", "tests*", "molmoweb.*"]

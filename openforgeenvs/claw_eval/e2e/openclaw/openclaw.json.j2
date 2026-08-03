@@ -1,0 +1,74 @@
+{
+  "models": {
+    "mode": "merge",
+    "providers": {
+      "vllm": {
+        "baseUrl": "{{ llm_base_url }}",
+        "apiKey": {
+          "source": "env",
+          "provider": "default",
+          "id": "VLLM_API_KEY"
+        },
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "{{ llm_model_id }}",
+            "name": "{{ llm_model_id }}",
+            "reasoning": true,
+            "input": ["text"],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 262144,
+            "maxTokens": 32768
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "vllm/{{ llm_model_id }}"
+      },
+      "models": {
+        "vllm/{{ llm_model_id }}": {
+          "alias": "{{ llm_model_id }}"
+        }
+      },
+      "workspace": "/home/node/.openclaw/workspace",
+      "compaction": {
+        "mode": "safeguard"
+      }
+    }
+  },
+  "tools": {
+    "allow": ["*"],
+    "web": {
+      "search": {
+        "enabled": true,
+        "provider": "brave"
+      },
+      "fetch": {
+        "enabled": true
+      }
+    }
+  },
+  "commands": {
+    "native": "auto",
+    "nativeSkills": "auto",
+    "restart": false
+  },
+  "gateway": {
+    "port": 18789,
+    "mode": "local",
+    "bind": "loopback",
+    "auth": {
+      "mode": "token",
+      "token": "this-is-a-long-token"
+    }
+  }
+}

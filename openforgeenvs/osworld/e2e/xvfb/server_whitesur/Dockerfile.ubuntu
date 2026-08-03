@@ -1,0 +1,572 @@
+# OSWorld FastAPI Server - Ubuntu Docker Image
+# Full compatibility with OSWorld VM configuration
+# Uses GNOME desktop (same as OSWorld VMs) for identical visual appearance
+# Includes all required software: Chrome, LibreOffice, GIMP, VLC, etc.
+
+FROM ubuntu:22.04
+
+LABEL maintainer="OSWorld Team"
+LABEL description="FastAPI server for OS operations emulation - Full OSWorld compatibility with GNOME"
+
+ARG OSWORLD_FONTS_URL="https://huggingface.co/datasets/xlangai/ubuntu_osworld_file_cache/resolve/main/fonts_20250608_fixed.zip"
+ARG WHITESUR_GTK_REPO="https://github.com/vinceliuice/WhiteSur-gtk-theme.git"
+ARG WHITESUR_ICON_REPO="https://github.com/vinceliuice/WhiteSur-icon-theme.git"
+
+# Prevent interactive prompts during package installation
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=UTC
+
+# Set display for GUI operations (Xvfb will use :99)
+ENV DISPLAY=:99
+
+# UTF-8 locale. gnome-terminal-server refuses to start under a non-UTF-8
+# locale ("Non UTF-8 locale (ANSI_X3.4-1968) is not supported!") and several
+# GTK apps misrender glyphs without it. C.UTF-8 is preinstalled in the base
+# image, so no locales package / locale-gen needed.
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+# Create user account matching the OSWorld VM convention. The password is
+# `osworld-public-evaluation` — OSWorld agent system prompts (OpenCUA, Kimi,
+# Anthropic, etc.) hardcode this exact string so they can run `echo <pw> |
+# sudo -S ...` for the occasional privileged command. Changing it here would
+# silently break every agent that expects it.
+# NOTE: deliberately NOT granting passwordless sudo — some OSWorld tasks test
+# unprivileged behavior and would be trivially cheatable with root access.
+# The user is still in the `sudo` group so password-auth'd sudo works, which
+# is what agents expect.
+RUN useradd -m -s /bin/bash user && \
+    echo "user:osworld-public-evaluation" | chpasswd && \
+    usermod -aG sudo user
+
+# Fix potential apt issues on ARM/ports mirrors
+RUN rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/* && \
+    apt-get clean
+
+# Install GNOME desktop environment and system dependencies
+# This matches the OSWorld VM configuration exactly
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    # Build tools
+    build-essential \
+    gcc \
+    g++ \
+    # Python
+    python3 \
+    python3-pip \
+    python3-dev \
+    python3-tk \
+    # Linux input device library
+    libevdev-dev \
+    # X11 and display utilities
+    xvfb \
+    x11-utils \
+    x11-xserver-utils \
+    xdotool \
+    wmctrl \
+    scrot \
+    xclip \
+    socat \
+    # Global keyboard shortcuts (Ctrl+Alt+T etc.). We don't run a full GNOME
+    # session, so gsd-media-keys can't wire these up; xbindkeys does the same
+    # thing via plain XGrabKey + a config file, no D-Bus needed.
+    xbindkeys \
+    # GNOME Desktop Environment (same as OSWorld VMs)
+    gnome-session \
+    gnome-shell \
+    gnome-terminal \
+    gnome-control-center \
+    gnome-tweaks \
+    nautilus \
+    # Desktop icons support (nemo works better in containers)
+    nemo \
+    # Fallback window manager (for headless)
+    metacity \
+    mutter \
+    # Background setting
+    feh \
+    # Lightweight panel/taskbar
+    tint2 \
+    # PCManFM for desktop management (alternative to nemo)
+    pcmanfm \
+    # Terminal
+    xterm \
+    # Accessibility support (AT-SPI)
+    at-spi2-core \
+    python3-pyatspi \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    # LibreOffice (full suite)
+    libreoffice \
+    libreoffice-writer \
+    libreoffice-calc \
+    libreoffice-impress \
+    libreoffice-gnome \
+    libreoffice-gtk3 \
+    # GIMP
+    gimp \
+    # VLC media player
+    vlc \
+    # Video recording
+    ffmpeg \
+    # Screen capture
+    imagemagick \
+    gnome-screenshot \
+    # Base font packages; OSWorld's extra Impress fonts are installed below.
+    fonts-liberation \
+    fonts-dejavu-core \
+    fonts-dejavu \
+    fonts-freefont-ttf \
+    fonts-ubuntu \
+    fonts-noto \
+    fonts-noto-cjk \
+    # GTK and GUI libraries
+    libgtk-3-0 \
+    gtk-update-icon-cache \
+    libglib2.0-0 \
+    # SVG loader for gdk-pixbuf — without this, pcmanfm / GTK render SVG
+    # theme icons (e.g. org.gnome.Terminal, org.gnome.Nautilus in hicolor)
+    # as a generic fallback, leaving the desktop with blue-diamond icons.
+    librsvg2-common \
+    # X11 development libraries
+    libx11-dev \
+    libxext-dev \
+    libxrender-dev \
+    libxcursor-dev \
+    libxfixes-dev \
+    libxi-dev \
+    libxrandr-dev \
+    libxcomposite-dev \
+    libxdamage-dev \
+    # D-Bus
+    dbus-x11 \
+    # gnome-keyring daemon. Without an unlocked keyring, anything that touches
+    # libsecret (Chrome password store, LibreOffice web passwords, Nautilus SSH
+    # mounts) pops a "Choose password for new keyring" dialog on first launch.
+    gnome-keyring \
+    # Network utilities
+    curl \
+    wget \
+    unzip \
+    fontconfig \
+    git \
+    ca-certificates \
+    gnupg \
+    # Text editors
+    gedit \
+    # Additional utilities
+    sudo \
+    adwaita-icon-theme \
+    gnome-themes-extra \
+    sassc \
+    libglib2.0-dev-bin \
+    libxml2-utils \
+    optipng \
+    # `file` is used by xdg-mime internally to detect content mime-types;
+    # without it xdg-open returns empty filetype and falls through to the
+    # browser fallback chain.
+    file \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Some OSWorld Impress tasks use additional TTFs beyond the stock Ubuntu font
+# packages. Bake the same font bundle into the image so LibreOffice renders and
+# saves PPTX files compatibly with OSWorld's reference environment.
+RUN tmpdir="$(mktemp -d)" \
+    && wget -O "$tmpdir/osworld-fonts.zip" "$OSWORLD_FONTS_URL" \
+    && unzip -oq "$tmpdir/osworld-fonts.zip" -d /usr/share/fonts/ \
+    && fc-cache -fv \
+    && rm -rf "$tmpdir"
+
+# WhiteSur is a macOS-inspired GTK/icon theme distributed via its upstream
+# install scripts. Bake it into the image so the alternate flavor can switch
+# to it at runtime without extra setup.
+RUN tmpdir="$(mktemp -d)" \
+    && export USER=root \
+    && git clone --depth=1 "$WHITESUR_GTK_REPO" "$tmpdir/WhiteSur-gtk-theme" \
+    && (cd "$tmpdir/WhiteSur-gtk-theme" && ./install.sh -d /usr/share/themes --silent-mode) \
+    && rm -rf "$tmpdir"
+
+RUN tmpdir="$(mktemp -d)" \
+    && git clone --depth=1 "$WHITESUR_ICON_REPO" "$tmpdir/WhiteSur-icon-theme" \
+    && (cd "$tmpdir/WhiteSur-icon-theme" && ./install.sh -d /usr/share/icons) \
+    && rm -rf "$tmpdir"
+
+# Register default handlers for Office/ODF/PDF formats. Without this file
+# xdg-open (called by OSWorld's /setup/open_file) has no registered handler
+# for xlsx/docx/etc and falls through to Chrome as a last-resort browser,
+# which then fails to render the file. Point each office mime at its matching
+# LibreOffice component.
+RUN mkdir -p /etc/xdg && \
+    printf '%s\n' \
+        '[Default Applications]' \
+        'application/vnd.ms-excel=libreoffice-calc.desktop' \
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=libreoffice-calc.desktop' \
+        'application/vnd.oasis.opendocument.spreadsheet=libreoffice-calc.desktop' \
+        'text/csv=libreoffice-calc.desktop' \
+        'application/msword=libreoffice-writer.desktop' \
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document=libreoffice-writer.desktop' \
+        'application/vnd.oasis.opendocument.text=libreoffice-writer.desktop' \
+        'application/vnd.ms-powerpoint=libreoffice-impress.desktop' \
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation=libreoffice-impress.desktop' \
+        'application/vnd.oasis.opendocument.presentation=libreoffice-impress.desktop' \
+        > /etc/xdg/mimeapps.list && \
+    update-desktop-database /usr/share/applications || true
+
+# Install Google Chrome (stable) with remote debugging support.
+# Ubuntu 22.04's chromium-browser is a snap transitional package that pulls in
+# snapd, which does not work inside containers. Google Chrome ships as a plain
+# .deb, avoiding snap entirely.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        wget gnupg ca-certificates \
+    && wget -qO- https://dl.google.com/linux/linux_signing_key.pub \
+        | gpg --dearmor -o /etc/apt/trusted.gpg.d/google.gpg \
+    && echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" \
+        > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        google-chrome-stable \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/google-chrome-stable /usr/bin/chromium-browser \
+    && ln -sf /usr/bin/google-chrome-stable /usr/bin/chromium
+
+# Wrap google-chrome-stable so OSWorld setup commands (which don't pass
+# --no-sandbox) survive. Chrome's setuid sandbox and user-namespace sandbox
+# both fail in typical Docker/Kubernetes environments, so --no-sandbox is
+# required regardless of UID. --password-store=basic avoids a libsecret
+# prompt; --no-first-run/--no-default-browser-check suppress first-launch
+# dialogs. --disable-dev-shm-usage makes Chrome write to /tmp instead of
+# /dev/shm, which is only 64 MB in k8s pods by default and otherwise causes
+# renderer crashes (no DevTools port ever bound). --user-data-dir is required
+# for --remote-debugging-port to bind — Chrome refuses to enable DevTools on
+# its default profile ("DevTools remote debugging requires a non-default data
+# directory"). The path MUST differ from Chrome's hardcoded default
+# ($HOME/.config/google-chrome on Linux), otherwise Chrome resolves it to the
+# default and applies the same refusal. We keep a symlink from the default
+# path to this profile later so OSWorld's setup/evaluator code sees the same
+# data under the path it expects. /usr/bin/chromium-browser and /usr/bin/chromium
+# (symlinks above) automatically pick this up.
+RUN mv /usr/bin/google-chrome-stable /usr/bin/google-chrome-stable.real && \
+    printf '%s\n' \
+        '#!/bin/bash' \
+        'exec /usr/bin/google-chrome-stable.real --no-sandbox --disable-gpu --disable-dev-shm-usage --user-data-dir=/home/user/.config/chrome-debug-profile --password-store=basic --no-first-run --no-default-browser-check "$@"' \
+        > /usr/bin/google-chrome-stable && \
+    chmod +x /usr/bin/google-chrome-stable
+
+# Create browser desktop entry with remote debugging enabled.
+# Port 1337 is used internally, forwarded to 9222 via socat (matching OSWorld VM setup).
+# Kept under the filename chromium-browser.desktop so any downstream code
+# referring to it by that name still resolves. NoDisplay=true hides it from
+# the app menu / taskbar (tint2) so we don't get a duplicate launcher icon
+# next to the system-wide google-chrome.desktop — the Exec flags still apply
+# when something launches it directly by filename.
+RUN mkdir -p /home/user/.local/share/applications && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Name=Google Chrome\n\
+Exec=/usr/bin/google-chrome-stable --password-store=basic --no-first-run --no-default-browser-check --no-sandbox --disable-gpu --remote-debugging-port=1337 --remote-debugging-address=0.0.0.0 %U\n\
+Terminal=false\n\
+Type=Application\n\
+Icon=google-chrome\n\
+NoDisplay=true\n\
+Categories=Network;WebBrowser;' > /home/user/.local/share/applications/chromium-browser.desktop
+
+# Also patch the system-wide google-chrome.desktop to enable remote debugging.
+RUN if [ -f /usr/share/applications/google-chrome.desktop ]; then \
+    sed -i 's|Exec=/usr/bin/google-chrome-stable|Exec=/usr/bin/google-chrome-stable --password-store=basic --no-first-run --no-default-browser-check --no-sandbox --disable-gpu --remote-debugging-port=1337 --remote-debugging-address=0.0.0.0|g' \
+    /usr/share/applications/google-chrome.desktop; \
+    fi
+
+# Install Thunderbird from the mozillateam PPA. Ubuntu 22.04's stock
+# `thunderbird` package is a snap-shim metapackage, which won't run in a
+# rootless container — the PPA still ships real .debs. Pin the PPA so apt
+# prefers it over the shim.
+RUN install -m 0755 -d /etc/apt/keyrings && \
+    curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x9BDB3D89CE49EC21" \
+        | gpg --dearmor -o /etc/apt/keyrings/mozillateam.gpg && \
+    . /etc/os-release && \
+    echo "deb [signed-by=/etc/apt/keyrings/mozillateam.gpg] https://ppa.launchpadcontent.net/mozillateam/ppa/ubuntu $UBUNTU_CODENAME main" \
+        > /etc/apt/sources.list.d/mozillateam.list && \
+    printf 'Package: thunderbird*\nPin: release o=LP-PPA-mozillateam\nPin-Priority: 1001\n' \
+        > /etc/apt/preferences.d/mozilla-thunderbird && \
+    apt-get update && apt-get install -y --no-install-recommends thunderbird && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Install Visual Studio Code (Microsoft .deb repo).
+RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
+        | gpg --dearmor -o /etc/apt/keyrings/microsoft.gpg && \
+    chmod a+r /etc/apt/keyrings/microsoft.gpg && \
+    echo "deb [arch=amd64,arm64,armhf signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/code stable main" \
+        > /etc/apt/sources.list.d/vscode.list && \
+    apt-get update && apt-get install -y --no-install-recommends code && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Wrap /usr/bin/code so bare `code` invocations (from OSWorld task setup)
+# get Electron's sandbox disabled — required in Docker/Kubernetes where the
+# setuid and user-namespace sandboxes are unavailable. Also pre-seed
+# settings.json to skip the first-run Copilot/welcome walkthrough so agents
+# land on an empty editor.
+RUN mv /usr/bin/code /usr/bin/code.real && \
+    printf '%s\n' \
+        '#!/bin/bash' \
+        'exec /usr/bin/code.real --no-sandbox --disable-gpu "$@"' \
+        > /usr/bin/code && \
+    chmod +x /usr/bin/code && \
+    mkdir -p /home/user/.config/Code/User && \
+    printf '%s\n' '{' \
+        '    "security.workspace.trust.enabled": false,' \
+        '    "security.workspace.trust.banner": "never",' \
+        '    "security.workspace.trust.emptyWindow": false,' \
+        '    "security.workspace.trust.startupPrompt": "never",' \
+        '    "workbench.welcomePage.walkthroughs.openOnInstall": false,' \
+        '    "chat.commandCenter.enabled": false' \
+        '}' > /home/user/.config/Code/User/settings.json
+
+# Keep Chrome's explicit debug profile and OSWorld's expected default profile
+# path pointing at the same on-disk state, and disable the keyring prompt.
+RUN mkdir -p /home/user/.config/chrome-debug-profile/Default && \
+    rm -rf /home/user/.config/google-chrome && \
+    ln -s /home/user/.config/chrome-debug-profile /home/user/.config/google-chrome && \
+    mkdir -p /home/user/.local/share/keyrings && \
+    touch /home/user/.local/share/keyrings/login.keyring && \
+    chown -R user:user /home/user/.config/chrome-debug-profile /home/user/.config/Code /home/user/.local && \
+    chown -h user:user /home/user/.config/google-chrome
+
+# Create working directory
+WORKDIR /app
+
+# Copy requirements and install Python dependencies
+COPY requirements.txt .
+RUN pip3 install --no-cache-dir -r requirements.txt
+
+# Clone OSWorld and pre-install its Python deps at build time so pod spawns
+# don't pay that cost on every boot. Override the ref with --build-arg if needed.
+ARG OSWORLD_REPO=https://github.com/xlang-ai/OSWorld.git
+ARG OSWORLD_VERSION=e8ba8fd
+RUN mkdir -p /installed-agent && \
+    git clone "$OSWORLD_REPO" /installed-agent/OSWorld && \
+    cd /installed-agent/OSWorld && \
+    git checkout "$OSWORLD_VERSION" && \
+    pip3 install --no-cache-dir -r requirements.txt && \
+    pip3 install --no-cache-dir -e . && \
+    chown -R user:user /installed-agent
+
+# Copy the FastAPI server and pyxcursor module
+COPY main.py .
+COPY pyxcursor.py .
+
+# Seed the LibreOffice user profile so the container starts closer to the
+# official OSWorld Docker environment: no first-run tip dialog and default
+# save formats set to Office XML.
+COPY libreoffice-registrymodifications.xcu /tmp/libreoffice-registrymodifications.xcu
+
+# Copy and setup entrypoint script
+COPY entrypoint.sh .
+RUN chmod +x entrypoint.sh
+
+# Create directories for screenshots, recordings, and install/runtime logs
+# (owned by `user` since the server + install.sh run as that account — see
+# USER directive below). /logs/agent is where env.py tees install.sh output.
+RUN mkdir -p /tmp/screenshots /tmp/recordings /logs/agent && \
+    chown -R user:user /tmp/screenshots /tmp/recordings /logs
+
+# Pre-seed GIMP rc with color-profile-policy=convert so opening an image with
+# an embedded ICC profile doesn't pop a modal "Convert to RGB Working Space?"
+# dialog that would block the canvas for the agent.
+RUN mkdir -p /home/user/.config/GIMP/2.10 && \
+    printf '(color-profile-policy convert)\n' \
+        > /home/user/.config/GIMP/2.10/gimprc && \
+    chown -R user:user /home/user/.config/GIMP
+
+# Seed LibreOffice's registrymodifications.xcu so Writer/Calc/Impress start in
+# a clean profile state and save to docx/xlsx/pptx by default like OSWorld.
+RUN mkdir -p /home/user/.config/libreoffice/4/user && \
+    cp /tmp/libreoffice-registrymodifications.xcu /home/user/.config/libreoffice/4/user/registrymodifications.xcu && \
+    chown -R user:user /home/user/.config/libreoffice
+
+# Create user home directories matching OSWorld structure
+RUN mkdir -p /home/user/Desktop \
+             /home/user/Documents \
+             /home/user/Downloads \
+             /home/user/Pictures \
+             /home/user/Videos && \
+    chown -R user:user /home/user
+
+# Create desktop shortcuts for common applications (matching OSWorld VM setup)
+# Note: Chromium uses port 1337 which is forwarded to 9222 via socat
+RUN echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=Chromium\n\
+Exec=/usr/bin/chromium-browser --no-first-run --no-default-browser-check --no-sandbox --disable-gpu --remote-debugging-port=1337 --remote-debugging-address=0.0.0.0 %U\n\
+Icon=google-chrome\n\
+Terminal=false\n\
+Categories=Network;WebBrowser;' > /home/user/Desktop/chromium.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=Files\n\
+Exec=nautilus --new-window\n\
+Icon=org.gnome.Nautilus\n\
+Terminal=false\n\
+Categories=Utility;FileManager;' > /home/user/Desktop/files.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=Terminal\n\
+Exec=gnome-terminal\n\
+Icon=org.gnome.Terminal\n\
+Terminal=false\n\
+Categories=System;TerminalEmulator;' > /home/user/Desktop/terminal.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=LibreOffice Writer\n\
+Exec=libreoffice --writer %U\n\
+Icon=libreoffice-writer\n\
+Terminal=false\n\
+Categories=Office;WordProcessor;' > /home/user/Desktop/writer.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=LibreOffice Calc\n\
+Exec=libreoffice --calc %U\n\
+Icon=libreoffice-calc\n\
+Terminal=false\n\
+Categories=Office;Spreadsheet;' > /home/user/Desktop/calc.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=LibreOffice Impress\n\
+Exec=libreoffice --impress %U\n\
+Icon=libreoffice-impress\n\
+Terminal=false\n\
+Categories=Office;Presentation;' > /home/user/Desktop/impress.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=GIMP\n\
+Exec=gimp %U\n\
+Icon=gimp\n\
+Terminal=false\n\
+Categories=Graphics;' > /home/user/Desktop/gimp.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=VLC media player\n\
+Exec=/usr/bin/vlc --started-from-file %U\n\
+Icon=vlc\n\
+Terminal=false\n\
+Categories=AudioVideo;Player;' > /home/user/Desktop/vlc.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=Thunderbird\n\
+Exec=/usr/bin/thunderbird -no-remote %U\n\
+Icon=thunderbird\n\
+Terminal=false\n\
+StartupNotify=true\n\
+Categories=Network;Email;' > /home/user/Desktop/thunderbird.desktop && \
+    echo '[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name=Visual Studio Code\n\
+Exec=/usr/bin/code %F\n\
+Icon=vscode\n\
+Terminal=false\n\
+Categories=Development;IDE;' > /home/user/Desktop/vscode.desktop && \
+    chmod +x /home/user/Desktop/*.desktop && \
+    chown -R user:user /home/user/Desktop
+
+# Tell PCManFM / libfm to launch recognized .desktop files without popping a
+# "this looks like an executable script" confirmation dialog.
+RUN mkdir -p /home/user/.config/libfm && \
+    printf '[config]\nquick_exec=1\n' > /home/user/.config/libfm/libfm.conf && \
+    chown -R user:user /home/user/.config
+
+# xbindkeys config — mirrors the non-empty default shortcuts that stock
+# Ubuntu 22.04 GNOME sets under org.gnome.settings-daemon.plugins.media-keys
+# and org.gnome.shell.keybindings. WM-level bindings (Alt+Tab, Alt+F4,
+# Super+arrows, workspace switching, Super+H minimize, ...) are read directly
+# by mutter from org.gnome.desktop.wm.keybindings, so they don't belong here.
+#
+# We can't run gsd-media-keys itself (it needs a system D-Bus + gnome-shell
+# that we don't run), so xbindkeys grabs the same keys via plain XGrabKey.
+#
+# Omitted on purpose:
+#   • media-keys defaults that are empty in the schema (home, www, email,
+#     calculator, volume-*, brightness-*, play/pause/next/prev, eject, ...)
+#   • hardware/XF86 '-static' variants (no such hardware in Xvfb)
+#   • a11y (screenreader, magnifier) — not relevant for OSWorld agents
+#   • gnome-shell–only bindings (overview, application view, notifications,
+#     switch-to-application-N) — no sensible analog without gnome-shell
+#
+# Add bindings here when an OSWorld task actually depends on them.
+RUN printf '%s\n' \
+        '# Terminal (gsd media-keys default)' \
+        '"gnome-terminal"' \
+        '    Control + Alt + t' \
+        '' \
+        '# Logout (no-op inside a container but safe to bind)' \
+        '"gnome-session-quit --logout --no-prompt"' \
+        '    Control + Alt + Delete' \
+        '' \
+        '# Lock screen (no-op inside a container)' \
+        '"xdg-screensaver lock"' \
+        '    Mod4 + l' \
+        '' \
+        '# Help viewer' \
+        '"yelp"' \
+        '    Mod4 + F1' \
+        '' \
+        '# Screenshot — interactive UI (shell default for Print)' \
+        '"gnome-screenshot --interactive"' \
+        '    Print' \
+        '' \
+        '# Screenshot — full screen, no UI' \
+        '"gnome-screenshot"' \
+        '    shift + Print' \
+        '' \
+        '# Screenshot — active window' \
+        '"gnome-screenshot --window"' \
+        '    alt + Print' \
+    > /root/.xbindkeysrc && \
+    cp /root/.xbindkeysrc /home/user/.xbindkeysrc && \
+    chown user:user /home/user/.xbindkeysrc
+
+# Configure VLC HTTP interface (password: password)
+RUN mkdir -p /home/user/.config/vlc && \
+    echo '[lua]\n\
+http-host=0.0.0.0\n\
+http-port=8080\n\
+http-password=password' > /home/user/.config/vlc/vlcrc && \
+    chown -R user:user /home/user/.config
+
+# Enable accessibility for all applications
+RUN mkdir -p /home/user/.config/dconf && \
+    chown -R user:user /home/user/.config
+
+# Create symlink for python command
+RUN ln -sf /usr/bin/python3 /usr/bin/python
+
+# OSWorld task configs frequently upload or execute relative paths like
+# `setup.sh`, `eval.sh`, or `Downloads/foo.ext`. The server process runs from
+# /app, so that working directory must be writable by `user`.
+RUN chown -R user:user /app
+
+# Expose ports
+# 5000 - FastAPI server
+# 9222 - Chrome remote debugging
+# 8080 - VLC HTTP interface
+EXPOSE 5000 9222 8080
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:5000/ || exit 1
+
+# Run as the `user` account (matching OSWorld VM semantics). Avoids
+# per-app root-refusals (VLC, Thunderbird's HOME-owner check, etc.) that
+# are hardcoded in Mozilla/VLC/Electron upstream.
+USER user
+
+# Use entrypoint script
+ENTRYPOINT ["/app/entrypoint.sh"]
