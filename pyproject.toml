@@ -25,11 +25,12 @@ dependencies = [
     "codetiming>=1.4.0",
     "backoff>=2.2.0",
     "jinja2>=3.1.0",
-    "litellm>=1.63.8",
+    "litellm>=1.89.2",
     "datasets",
     "transformers",
     "tqdm",
     "typer",
+    "orchard-env @ git+https://github.com/microsoft/Orchard.git@3d7d7e992f56e3fec98f80f52afd7bc2e90af0f4#subdirectory=orchard_env",
 ]
 
 [project.optional-dependencies]

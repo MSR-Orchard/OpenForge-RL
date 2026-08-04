@@ -84,15 +84,14 @@ layout adds `env_server.py` (in-pod HTTP API), `projection.py`, `prompts.py`,
 and a `Dockerfile`/`build_push.sh` for the env image (details in
 `openforgeenvs/README.md`).
 
-The **tasks** themselves are data, not repo code, and will be released
-separately (e.g. as HuggingFace datasets). A claw task, for instance, is a
-folder — `task.yaml` (instruction), `environment/` (fixtures + mock services),
-`tests/` (the verifier) — paired with a prebuilt task image; browser tasks are
-parquet rows; computer-use tasks come from OSWorld-Verified.
+The **tasks** themselves are data, not repo code. Training uses **synthetic
+tasks** built by our synthesis pipeline in all three domains (to be released
+separately, e.g. as HuggingFace datasets). A claw task, for instance, is a folder — `task.yaml`
+(instruction), `environment/` (fixtures + mock services), `tests/` (the verifier) — paired with a prebuilt task image.
 
-Shipped environment runtimes: `claw_eval` (CLI/tool agents on ClawEval),
-`osworld` (computer use, OSWorld-Verified), `onlinem2w-molmo` (browser use,
-Online-Mind2Web / WebVoyager).
+Shipped environment runtimes: `claw_eval` (CLI/tool agents; evaluated on
+ClawEval), `osworld` (computer use; evaluated on OSWorld-Verified),
+`onlinem2w-molmo` (browser use; evaluated on Online-Mind2Web / WebVoyager).
 
 ## Data
 
@@ -109,8 +108,8 @@ The scripts below call the converters for you.
 ## Installation
 
 ```bash
-git clone <repo>
-cd openforgerl-dev
+git clone https://github.com/MSR-Orchard/OpenForge-RL.git
+cd OpenForge-RL
 uv sync
 ```
 
@@ -134,9 +133,11 @@ re-apply with `git apply ../verl.patch`.
 
 ### orchard_env (sandbox orchestration)
 
-Finally, install [Orchard](https://github.com/microsoft/Orchard)
-(`orchard_env`) — it provides the sandbox orchestrator and client this repo
-depends on, and is not on PyPI yet:
+Sandbox orchestration comes from
+[Orchard](https://github.com/microsoft/Orchard) (`orchard_env`). It is not on
+PyPI, but `uv sync` already installs it **automatically as a git dependency** —
+no manual step needed. Only if you want to hack on Orchard itself, override
+with a local editable install:
 
 ```bash
 git clone https://github.com/microsoft/Orchard.git
@@ -224,12 +225,13 @@ extensions over its client are in `openforgerl/orchard_compat.py`.
 ## Citation
 
 ```bibtex
-@article{yu2026openforgerl,
-  title  = {OpenForge RL: Train Harness-native Agents in Any Environment},
-  author = {Yu, Xiao and Peng, Baolin and Xu, Ruize and Zou, Hao and Wu, Qianhui
-            and Cheng, Hao and Yao, Wenlin and Singh, Nikhil and Yu, Zhou and
-            Gao, Jianfeng},
-  journal = {arXiv preprint arXiv:2607.21557},
-  year   = {2026}
+@misc{yu2026openforgerltrainharnessnativeagents,
+      title={OpenForgeRL: Train Harness-native Agents in Any Environment}, 
+      author={Xiao Yu and Baolin Peng and Ruize Xu and Hao Zou and Qianhui Wu and Hao Cheng and Wenlin Yao and Nikhil Singh and Zhou Yu and Jianfeng Gao},
+      year={2026},
+      eprint={2607.21557},
+      archivePrefix={arXiv},
+      primaryClass={cs.AI},
+      url={https://arxiv.org/abs/2607.21557}, 
 }
 ```
