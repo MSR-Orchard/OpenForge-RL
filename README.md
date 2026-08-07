@@ -12,6 +12,12 @@ Xiao Yu, Baolin Peng, Ruize Xu, Hao Zou, Qianhui Wu, Hao Cheng, Wenlin Yao, Nikh
 > ⚠️ Disclaimer:
 > This repository is **still being actively reorganized/debugged** — expect rough edges, in-flight renames, and scripts that reference paths or checkpoints that are not yet public. However, most of the main scripts and logics should be functional so feel free to experiment/try out the code! **We are actively updating this codebase in the coming weeks,** please stay tuned for more updates and improvements. If you have any questions or issues, please reach out to the authors or open an issue on GitHub.
 
+Roadmap:
+- [x] ~~Initial release~~
+- [ ] Upload demo task and environment data
+- [ ] Test and integrate with new veRL release to support Qwen3.5+ training
+- [ ] Upload full training tasks and data to huggingface datasets
+
 
 ---
 
